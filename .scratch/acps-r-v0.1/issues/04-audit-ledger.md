@@ -6,11 +6,15 @@
 
 **Blocked by:** 01
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `append(...)` 返回自增 seq 与记录摘要；创世 prev_hash 固定
-- [ ] `verify()` 返回 `(ok, count, first_bad_seq)`；改任一字段后校验失败并定位
-- [ ] `trace(trace_id)` 返回该轨迹有序事件
-- [ ] 文件重新打开后可继续追加并校验原链
-- [ ] 账本中没有原始手机号/身份证号等测试原值
-- [ ] pytest 覆盖空账本、追加多条、篡改、重开、trace
+- [x] `append(...)` 返回自增 seq 与记录摘要；创世 prev_hash 固定
+- [x] `verify()` 返回 `(ok, count, first_bad_seq)`；改任一字段后校验失败并定位
+- [x] `trace(trace_id)` 返回该轨迹有序事件
+- [x] 文件重新打开后可继续追加并校验原链
+- [x] 账本中没有原始手机号/身份证号等测试原值
+- [x] pytest 覆盖空账本、追加多条、篡改、重开、trace
+
+## Comments
+
+- 2026-12-26 lead: 已合并至 integration/acps-r-v0.1 并以全量 pytest 验证；见 ticket/04 合并提交。
