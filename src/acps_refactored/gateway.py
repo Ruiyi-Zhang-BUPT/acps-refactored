@@ -1,0 +1,218 @@
+"""ACPs-R v0.1 统一网关：MCP 绑定端到端主链路（ticket 05）。
+
+一次 ``invoke_mcp_tool`` 的顺序::
+
+    能力登记表（record.capability.binding == "mcp"）
+        → 参与者状态 + 同意凭据
+        → evaluate_request（默认拒绝）
+        → 允许且有 MASK 义务：mask_payload(arguments)（默认全脱敏）
+        → 调用 McpToolStub.call_tool(forwarded_payload)
+        → 追加一条审计事件（只写摘要/级别/决定，不写原始载荷）
+        → InvocationResult
+
+约定
+----
+* 未登记的能力，或同 id 但 ``binding != "mcp"`` 的能力，一律按 ``capability=None``
+  处理（``CAPABILITY_UNKNOWN``）。
+* 被拒绝时不调用下游，``forwarded_payload`` 与 ``result`` 均为 ``None``；仍写
+  ``decision="deny"`` 审计并返回 ``audit_seq``。
+* 允许但无 MASK 义务时 ``forwarded_payload`` 即传入的 ``arguments``（不改写入参）；
+  有 MASK 义务时是 ``mask_payload(arguments)`` 的新对象（不传 allow_raw_classes）。
+* 下游抛异常：追加 ``decision="error"`` 审计（只含异常类型名，不含异常消息文本），
+  然后原样 re-raise。
+* 审计事件字段：``event_type="interaction.decision"``、``trace_id``、``actor``、
+  ``capability_id``、``binding``、``purpose``、``decision``（allow/deny/error）、
+  ``reasons``、``obligations``、``data_classes``、``consent_id``、``request_digest``、
+  ``forwarded_digest``（拒绝为 None）、``masked``；``seq`` 由账本赋值并作为
+  ``audit_seq`` 返回，事件内不含 ``audit_seq``。
+* ticket 06 的 ``invoke_a2a_skill`` 可复用本类的 registry/consents/ledger/clock 与
+  同样的「评估 → 义务 → 转发 → 审计」结构。
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import datetime, timezone
+from typing import Any
+
+from . import reasons
+from .adapters.mcp import McpToolStub, capabilities_from_mcp_tools
+from .audit import AuditLedger
+from .crypto import canonical_json, sm3_hex
+from .masking import mask_payload
+from .models import (
+    ActorState,
+    CapabilityRecord,
+    ConsentGrant,
+    DataClass,
+    InvocationResult,
+    PolicyRequest,
+)
+from .policy import evaluate_request
+from .registry import LocalRegistry
+
+__all__ = ["ACPsGateway"]
+
+
+class ACPsGateway:
+    """ACPs 执行点：能力登记 + 同意凭据 + 策略 + 脱敏 + 审计。"""
+
+    def __init__(
+        self,
+        ledger: AuditLedger,
+        *,
+        registry: LocalRegistry | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self.ledger = ledger
+        self.registry = registry if registry is not None else LocalRegistry()
+        self.consents: dict[str, ConsentGrant] = {}
+        self.clock: Callable[[], datetime] = (
+            clock if clock is not None else (lambda: datetime.now(timezone.utc))
+        )
+
+    # ----------------------------------------------------------- 登记与授权
+
+    def register_actor(self, aic: str, state: ActorState | str = ActorState.ACTIVE) -> ActorState:
+        """代理登记表设置参与者状态（默认 ACTIVE）。"""
+        return self.registry.set_actor_state(aic, state)
+
+    def register_mcp_server(
+        self,
+        agent_aic: str,
+        tools: list[dict],
+        *,
+        allowed_purposes: tuple[str, ...] | list[str] = ("research",),
+        max_data_class: DataClass | str = DataClass.SENSITIVE_PERSONAL,
+        allow_raw_sensitive: bool = False,
+        retention_days: int = 30,
+        endpoint: str = "",
+    ) -> list[CapabilityRecord]:
+        """把 MCP ``tools/list`` 登记为能力；不自动把 actor 置为 ACTIVE。"""
+        capabilities = capabilities_from_mcp_tools(
+            tools,
+            allowed_purposes=tuple(allowed_purposes or ()),
+            max_data_class=max_data_class,
+            allow_raw_sensitive=allow_raw_sensitive,
+            retention_days=retention_days,
+        )
+        return [
+            self.registry.register(capability, agent_aic, endpoint=endpoint)
+            for capability in capabilities
+        ]
+
+    def grant_consent(self, consent: ConsentGrant) -> ConsentGrant:
+        """按 ``consent.consent_id`` 存入同意凭据（同 id 覆盖）并返回它。"""
+        self.consents[consent.consent_id] = consent
+        return consent
+
+    def revoke_consent(self, consent_id: str) -> ConsentGrant:
+        """把已存凭据替换为 ``revoked=True`` 的副本（其余字段不变）并返回新凭据。
+
+        未知 ``consent_id`` 抛 ``KeyError``。
+        """
+        try:
+            current = self.consents[consent_id]
+        except KeyError:
+            raise KeyError(f"unknown consent: {consent_id!r}") from None
+        revoked = replace(current, revoked=True)
+        self.consents[consent_id] = revoked
+        return revoked
+
+    # ----------------------------------------------------------- MCP 调用
+
+    def invoke_mcp_tool(
+        self,
+        *,
+        actor: str,
+        tool_name: str,
+        arguments: dict,
+        purpose: str,
+        consent_id: str | None,
+        stub: McpToolStub,
+        trace_id: str | None = None,
+    ) -> InvocationResult:
+        """经策略、默认脱敏、审计后调用 MCP stub（拒绝时不调用下游）。"""
+        trace = trace_id if trace_id else uuid.uuid4().hex
+
+        record = self.registry.get(tool_name)
+        capability = None
+        if record is not None and record.capability.binding == "mcp":
+            capability = record.capability
+
+        actor_state = self.registry.get_actor_state(actor)
+        consent = self.consents.get(consent_id) if consent_id else None
+
+        request = PolicyRequest(
+            actor=actor,
+            capability_id=tool_name,
+            purpose=purpose,
+            payload=arguments,
+            consent_id=consent_id,
+            trace_id=trace,
+        )
+        decision = evaluate_request(request, capability, actor_state, consent, self.clock())
+
+        allowed = decision.allowed
+        obligations = list(decision.obligations)
+        masked = reasons.OBLIGATION_MASK in obligations
+        if allowed:
+            forwarded_payload: Any = mask_payload(arguments) if masked else arguments
+        else:
+            forwarded_payload = None
+
+        request_digest = sm3_hex(canonical_json(arguments))
+
+        def audit(decision_label: str, forwarded_digest: str | None, error_type: str | None = None) -> int:
+            event: dict[str, Any] = {
+                "event_type": "interaction.decision",
+                "trace_id": trace,
+                "actor": actor,
+                "capability_id": tool_name,
+                "binding": "mcp",
+                "purpose": purpose,
+                "decision": decision_label,
+                "reasons": list(decision.reason_codes),
+                "obligations": obligations,
+                "data_classes": [item.value for item in decision.effective_classes],
+                "consent_id": consent_id,
+                "request_digest": request_digest,
+                "forwarded_digest": forwarded_digest,
+                "masked": masked,
+            }
+            if error_type is not None:
+                event["error_type"] = error_type
+            return int(self.ledger.append(event)["seq"])
+
+        if not allowed:
+            seq = audit("deny", None)
+            return InvocationResult(
+                allowed=False,
+                reason_codes=list(decision.reason_codes),
+                obligations=obligations,
+                forwarded_payload=None,
+                result=None,
+                trace_id=trace,
+                audit_seq=seq,
+            )
+
+        forwarded_digest = sm3_hex(canonical_json(forwarded_payload))
+        try:
+            result = stub.call_tool(tool_name, forwarded_payload)
+        except Exception as exc:
+            # only the exception type is recorded; the message may embed raw payload
+            audit("error", forwarded_digest, type(exc).__name__)
+            raise
+
+        seq = audit("allow", forwarded_digest)
+        return InvocationResult(
+            allowed=True,
+            reason_codes=list(decision.reason_codes),
+            obligations=obligations,
+            forwarded_payload=forwarded_payload,
+            result=result,
+            trace_id=trace,
+            audit_seq=seq,
+        )
