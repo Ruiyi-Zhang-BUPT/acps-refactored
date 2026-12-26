@@ -5,11 +5,15 @@
 
 **Blocked by:** 05
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `capabilities_from_agent_card(card, agent_aic, default_purpose, ...)` 保留 skill id/名称/描述
-- [ ] `A2AAgentStub.agent_card()` 与 `send_message()` 符合 A2A 公开字段（name/description/url/version/
+- [x] `capabilities_from_agent_card(card, agent_aic, default_purpose, ...)` 保留 skill id/名称/描述
+- [x] `A2AAgentStub.agent_card()` 与 `send_message()` 符合 A2A 公开字段（name/description/url/version/
       capabilities/skills、message 的 role/parts）
-- [ ] 网关返回 A2A 结果；无同意调用被拒且下游未调用
-- [ ] 审计按 trace_id 可查；verify 通过
-- [ ] pytest 覆盖 Agent Card 映射（含无 skills 的负数）与端到端
+- [x] 网关返回 A2A 结果；无同意调用被拒且下游未调用
+- [x] 审计按 trace_id 可查；verify 通过
+- [x] pytest 覆盖 Agent Card 映射（含无 skills 的负数）与端到端
+
+## Comments
+
+- 2026-12-26 lead: 已合并 integration/acps-r-v0.1，全量 pytest 201 passed。
