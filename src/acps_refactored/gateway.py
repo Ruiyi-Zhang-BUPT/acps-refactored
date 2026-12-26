@@ -37,7 +37,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
@@ -167,6 +167,7 @@ class ACPsGateway:
         consent_id: str | None,
         stub: McpToolStub,
         trace_id: str | None = None,
+        declared_classes: Iterable[DataClass | str] = (),
     ) -> InvocationResult:
         """经策略、默认脱敏、审计后调用 MCP stub（拒绝时不调用下游）。"""
         trace = trace_id if trace_id else uuid.uuid4().hex
@@ -183,6 +184,9 @@ class ACPsGateway:
             actor=actor,
             capability_id=tool_name,
             purpose=purpose,
+            declared_classes=tuple(
+                DataClass.from_value(item) for item in declared_classes
+            ),
             payload=arguments,
             consent_id=consent_id,
             trace_id=trace,
@@ -230,6 +234,7 @@ class ACPsGateway:
                 result=None,
                 trace_id=trace,
                 audit_seq=seq,
+                effective_classes=tuple(decision.effective_classes),
             )
 
         forwarded_digest = sm3_hex(canonical_json(forwarded_payload))
@@ -249,6 +254,7 @@ class ACPsGateway:
             result=result,
             trace_id=trace,
             audit_seq=seq,
+            effective_classes=tuple(decision.effective_classes),
         )
 
     # ----------------------------------------------------------- A2A 调用
@@ -263,6 +269,7 @@ class ACPsGateway:
         consent_id: str | None,
         agent: A2AAgentStub,
         trace_id: str | None = None,
+        declared_classes: Iterable[DataClass | str] = (),
     ) -> InvocationResult:
         """经策略、默认脱敏、审计后调用 A2A stub（拒绝时不调用下游）。
 
@@ -284,6 +291,9 @@ class ACPsGateway:
             actor=actor,
             capability_id=skill_id,
             purpose=purpose,
+            declared_classes=tuple(
+                DataClass.from_value(item) for item in declared_classes
+            ),
             payload=message,
             consent_id=consent_id,
             trace_id=trace,
@@ -335,6 +345,7 @@ class ACPsGateway:
                 result=None,
                 trace_id=trace,
                 audit_seq=seq,
+                effective_classes=tuple(decision.effective_classes),
             )
 
         forwarded_digest = sm3_hex(canonical_json(forwarded_payload))
@@ -354,4 +365,5 @@ class ACPsGateway:
             result=result,
             trace_id=trace,
             audit_seq=seq,
+            effective_classes=tuple(decision.effective_classes),
         )
