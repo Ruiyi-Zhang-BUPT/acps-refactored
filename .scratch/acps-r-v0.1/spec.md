@@ -126,3 +126,19 @@ ACPs-community 给出了 AIC/ACS/AIP 等治理语义，却没有可执行的 wir
 - 依赖方向：三个项目 → `acps_refactored`（通过路径可编辑安装或 PYTHONPATH）；核心不反向依赖项目。
 - v0.1 用 `hashlib` 的 SM3（Python 3.12 + OpenSSL 支持时）。若运行环境无 SM3，必须显式报
   `CRYPTO_UNAVAILABLE` 并记录替代（SM3 是国产化默认，不静默降级）。
+
+## 实现后校准（2026-12-26 两轴代码评审后）
+
+- **公开 API 以源码与测试为准**：正文中的签名是设计示意；实际 keyword-only 与参数名以
+  `src/acps_refactored/` 为准（如 `Vault.protect(value, *, purpose, actor)`、
+  `capabilities_from_mcp_tools(tools, *, allowed_purposes, ...)`、`LocalRegistry.discover(query, *, purpose, max_data_class)`）。
+- **网关与 Vault 未接线**：`ACPsGateway(ledger, *, registry=None, clock=None)` 无 `vault` 参数；
+  可逆脱敏由应用显式调用独立 `Vault`。此前「构造参数含 vault」的句子作废；详见架构 §8-11。
+- **声明敏感但无可识别模式（W3）**：v0.1 的已知限制，见架构 §8-12。生产需 fail-closed。
+- **`register_actor(aic, state=ACTIVE)` 默认 ACTIVE**：登记是管理动作；未登记仍默认拒绝（架构 §8-13）。
+- **新增公开面（经评审确认）**：`revoke_consent`、`observed_from_result`/`case_from_observation`/
+  `export_conformance_cases`、`Vault.protect` 审计、`verify_ledger_file` 只读校验（ticket 10）。
+- **未采纳的判断性建议**（延后到 backlog）：网关 MCP/A2A 两条链路公共调用抽取、`Binding` 枚举、
+  未使用参数清理等。
+- 评审报告：`../evidence/code-review/core-standards.md`、`../evidence/code-review/core-spec.md`；
+  修复 ticket：`issues/10-review-fixes.md`。
