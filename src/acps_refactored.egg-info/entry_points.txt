@@ -1,0 +1,2 @@
+[console_scripts]
+acps-refactored = acps_refactored.cli:main

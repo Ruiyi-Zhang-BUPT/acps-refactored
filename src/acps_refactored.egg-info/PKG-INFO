@@ -1,0 +1,7 @@
+Metadata-Version: 2.4
+Name: acps-refactored
+Version: 0.1.0
+Summary: ACPs 重构版（ACPs-R）v0.1 协议核心：合规策略、脱敏、审计哈希链、MCP/A2A 绑定
+Requires-Python: >=3.12
+Provides-Extra: test
+Requires-Dist: pytest>=8; extra == "test"
