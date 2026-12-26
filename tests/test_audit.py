@@ -113,6 +113,19 @@ def test_append_keeps_extra_fields_and_does_not_mutate_the_caller_event(tmp_path
     assert ledger.verify() == (True, 2, None)
 
 
+def test_append_preserves_a_caller_supplied_ts_verbatim(tmp_path):
+    ledger = AuditLedger(tmp_path / "audit.jsonl")
+    caller_ts = "2001-02-03T04:05:06Z"
+
+    record = ledger.append({"event_type": "custom.event", "ts": caller_ts})
+
+    assert record["ts"] == caller_ts
+    assert json.loads(_lines(ledger.path)[0])["ts"] == caller_ts
+    without_hash = {key: value for key, value in record.items() if key != "hash"}
+    assert record["hash"] == sm3_hex(GENESIS + "\n" + canonical_json(without_hash))
+    assert ledger.verify() == (True, 1, None)
+
+
 def test_ledger_owns_its_reserved_envelope_fields(tmp_path):
     ledger = AuditLedger(tmp_path / "audit.jsonl")
 

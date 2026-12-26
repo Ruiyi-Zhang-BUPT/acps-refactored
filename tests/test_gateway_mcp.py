@@ -5,7 +5,8 @@ downstream is the in-process ``McpToolStub``.
 """
 
 import json
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -17,6 +18,7 @@ from acps_refactored.models import ActorState, Capability, ConsentGrant, DataCla
 from acps_refactored.registry import LocalRegistry
 
 NOW = datetime(2026, 6, 1, 9, 0, 0, tzinfo=timezone.utc)
+AUDIT_TS = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
 ACTOR = "aic-actor-0001"
 TOOL = "lookup_customer"
 RAW_PHONE = "13800138000"
@@ -461,3 +463,129 @@ def test_denied_invocation_does_not_append_forwarded_payload_or_echo(tmp_path):
     assert result.forwarded_payload is None
     assert len(ledger.trace(result.trace_id)) == 1
     assert stub.calls == []
+
+
+# ------------------------------------------------- audit ts from injected clock
+
+
+def test_audit_ts_uses_injected_clock_for_mcp_allow_and_deny(tmp_path):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger, clock=lambda: AUDIT_TS)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_mcp_server(ACTOR, TOOLS, allowed_purposes=("research",))
+    gateway.grant_consent(consent())
+    stub = McpToolStub(TOOLS)
+
+    allowed = gateway.invoke_mcp_tool(
+        actor=ACTOR,
+        tool_name=TOOL,
+        arguments={"phone": RAW_PHONE},
+        purpose="research",
+        consent_id="consent-001",
+        stub=stub,
+        trace_id="trace-ts-allow",
+    )
+    denied = gateway.invoke_mcp_tool(
+        actor=ACTOR,
+        tool_name=TOOL,
+        arguments={"phone": RAW_PHONE},
+        purpose="research",
+        consent_id=None,
+        stub=stub,
+        trace_id="trace-ts-deny",
+    )
+
+    assert allowed.allowed is True
+    assert denied.allowed is False
+    records = list(ledger.records())
+    assert [(record["decision"], record["ts"]) for record in records] == [
+        ("allow", "2026-12-26T12:00:00Z"),
+        ("deny", "2026-12-26T12:00:00Z"),
+    ]
+    assert ledger.verify() == (True, 2, None)
+
+
+def test_audit_ts_error_path_also_uses_injected_clock(tmp_path):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger, clock=lambda: AUDIT_TS)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_mcp_server(ACTOR, TOOLS, allowed_purposes=("research",))
+    gateway.grant_consent(consent())
+
+    def boom(arguments):
+        raise RuntimeError("downstream exploded")
+
+    stub = McpToolStub(TOOLS, handlers={TOOL: boom})
+    with pytest.raises(RuntimeError, match="downstream exploded"):
+        gateway.invoke_mcp_tool(
+            actor=ACTOR,
+            tool_name=TOOL,
+            arguments={"phone": RAW_PHONE},
+            purpose="research",
+            consent_id="consent-001",
+            stub=stub,
+            trace_id=TRACE,
+        )
+
+    events = ledger.trace(TRACE)
+    assert len(events) == 1
+    assert events[0]["decision"] == "error"
+    assert events[0]["ts"] == "2026-12-26T12:00:00Z"
+    assert ledger.verify() == (True, 1, None)
+
+
+@pytest.mark.parametrize(
+    "clock_value",
+    [
+        datetime(2026, 12, 26, 20, 0, 0, tzinfo=timezone(timedelta(hours=8))),
+        datetime(2026, 12, 26, 12, 0, 0),
+        "2026-12-26T20:00:00+08:00",
+        "2026-12-26T12:00:00Z",
+        "2026-12-26T12:00:00",
+    ],
+)
+def test_audit_ts_normalizes_datetime_and_iso_clock_values_to_utc(tmp_path, clock_value):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger, clock=lambda: clock_value)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_mcp_server(ACTOR, TOOLS, allowed_purposes=("research",))
+    gateway.grant_consent(consent())
+
+    result = gateway.invoke_mcp_tool(
+        actor=ACTOR,
+        tool_name=TOOL,
+        arguments={"phone": RAW_PHONE},
+        purpose="research",
+        consent_id="consent-001",
+        stub=McpToolStub(TOOLS),
+        trace_id=TRACE,
+    )
+
+    assert result.allowed is True
+    assert ledger.trace(TRACE)[0]["ts"] == "2026-12-26T12:00:00Z"
+
+
+def test_audit_ts_default_clock_is_parseable_utc(tmp_path):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_mcp_server(ACTOR, TOOLS, allowed_purposes=("research",))
+    gateway.grant_consent(consent())
+    before = datetime.now(timezone.utc).replace(microsecond=0)
+
+    result = gateway.invoke_mcp_tool(
+        actor=ACTOR,
+        tool_name=TOOL,
+        arguments={"phone": RAW_PHONE},
+        purpose="research",
+        consent_id="consent-001",
+        stub=McpToolStub(TOOLS),
+        trace_id=TRACE,
+    )
+
+    after = datetime.now(timezone.utc)
+    assert result.allowed is True
+    ts = ledger.trace(TRACE)[0]["ts"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", ts)
+    written = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert before <= written <= after

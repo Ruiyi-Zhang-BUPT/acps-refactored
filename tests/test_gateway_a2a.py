@@ -5,6 +5,7 @@ downstream is the in-process ``A2AAgentStub``.
 """
 
 import json
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -17,6 +18,7 @@ from acps_refactored.models import ActorState, Capability, ConsentGrant, DataCla
 from acps_refactored.registry import LocalRegistry
 
 NOW = datetime(2026, 6, 1, 9, 0, 0, tzinfo=timezone.utc)
+AUDIT_TS = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
 ACTOR = "aic-actor-0001"
 AGENT_AIC = "aic-agent-0002"
 SKILL = "summarize_research"
@@ -459,3 +461,117 @@ def test_revoked_consent_denies_without_agent_call(tmp_path):
     assert agent.calls == []
     assert ledger.trace(TRACE)[0]["decision"] == "deny"
     assert ledger.verify() == (True, 1, None)
+
+
+# ------------------------------------------------- audit ts from injected clock
+
+
+def test_audit_ts_uses_injected_clock_for_a2a_allow_and_deny(tmp_path):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger, clock=lambda: AUDIT_TS)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_a2a_agent(
+        AGENT_AIC,
+        make_agent().agent_card(),
+        allowed_purposes=("research",),
+        endpoint="local://a2a",
+    )
+    gateway.grant_consent(consent())
+    agent = make_agent()
+
+    allowed = gateway.invoke_a2a_skill(
+        actor=ACTOR,
+        skill_id=SKILL,
+        message=a2a_message(),
+        purpose="research",
+        consent_id="consent-a2a-001",
+        agent=agent,
+        trace_id="trace-ts-a2a-allow",
+    )
+    denied = gateway.invoke_a2a_skill(
+        actor=ACTOR,
+        skill_id=SKILL,
+        message=a2a_message(),
+        purpose="research",
+        consent_id=None,
+        agent=agent,
+        trace_id="trace-ts-a2a-deny",
+    )
+
+    assert allowed.allowed is True
+    assert denied.allowed is False
+    records = list(ledger.records())
+    assert [(record["decision"], record["ts"]) for record in records] == [
+        ("allow", "2026-12-26T12:00:00Z"),
+        ("deny", "2026-12-26T12:00:00Z"),
+    ]
+    assert ledger.verify() == (True, 2, None)
+
+
+def test_audit_ts_error_path_also_uses_injected_clock(tmp_path):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger, clock=lambda: AUDIT_TS)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_a2a_agent(
+        AGENT_AIC,
+        make_agent().agent_card(),
+        allowed_purposes=("research",),
+    )
+    gateway.grant_consent(consent())
+
+    def boom(message):
+        raise RuntimeError("agent exploded")
+
+    agent = A2AAgentStub(
+        AGENT_AIC,
+        "Research Agent",
+        "Summarises public research material.",
+        SKILLS,
+        handler=boom,
+    )
+    with pytest.raises(RuntimeError, match="agent exploded"):
+        gateway.invoke_a2a_skill(
+            actor=ACTOR,
+            skill_id=SKILL,
+            message=a2a_message(),
+            purpose="research",
+            consent_id="consent-a2a-001",
+            agent=agent,
+            trace_id=TRACE,
+        )
+
+    events = ledger.trace(TRACE)
+    assert len(events) == 1
+    assert events[0]["decision"] == "error"
+    assert events[0]["ts"] == "2026-12-26T12:00:00Z"
+    assert ledger.verify() == (True, 1, None)
+
+
+def test_audit_ts_default_clock_is_parseable_utc(tmp_path):
+    ledger = make_ledger(tmp_path)
+    gateway = ACPsGateway(ledger)
+    gateway.register_actor(ACTOR, ActorState.ACTIVE)
+    gateway.register_a2a_agent(
+        AGENT_AIC,
+        make_agent().agent_card(),
+        allowed_purposes=("research",),
+    )
+    gateway.grant_consent(consent())
+    before = datetime.now(timezone.utc).replace(microsecond=0)
+
+    result = gateway.invoke_a2a_skill(
+        actor=ACTOR,
+        skill_id=SKILL,
+        message=a2a_message(),
+        purpose="research",
+        consent_id="consent-a2a-001",
+        agent=make_agent(),
+        trace_id=TRACE,
+    )
+
+    after = datetime.now(timezone.utc)
+    assert result.allowed is True
+    ts = ledger.trace(TRACE)[0]["ts"]
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", ts)
+    written = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert before <= written <= after

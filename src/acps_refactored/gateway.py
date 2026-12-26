@@ -23,8 +23,9 @@
 * 审计事件字段：``event_type="interaction.decision"``、``trace_id``、``actor``、
   ``capability_id``、``binding``、``purpose``、``decision``（allow/deny/error）、
   ``reasons``、``obligations``、``data_classes``、``consent_id``、``request_digest``、
-  ``forwarded_digest``（拒绝为 None）、``masked``；``seq`` 由账本赋值并作为
-  ``audit_seq`` 返回，事件内不含 ``audit_seq``。
+  ``forwarded_digest``（拒绝为 None）、``masked``、``ts``；``ts`` 与策略判定共用
+  同一次注入的 ``clock()`` 读数，规整为秒精度 UTC ISO-8601（``YYYY-MM-DDTHH:MM:SSZ``）；
+  ``seq`` 由账本赋值并作为 ``audit_seq`` 返回，事件内不含 ``audit_seq``。
 * ``register_a2a_agent`` 把 Agent Card 的 skills 登记为 ``binding="a2a"`` 的能力；
   ``invoke_a2a_skill`` 复用本类的 registry/consents/ledger/clock 与同样的
   「评估 → 义务 → 转发 → 审计」结构：payload 是整条 A2A message，默认脱敏
@@ -96,6 +97,30 @@ def _coerce_declared_classes(
     return tuple(normalized)
 
 
+def _iso_z(value: datetime | str) -> str:
+    """把时钟读数规整为秒精度 UTC ISO-8601（``YYYY-MM-DDTHH:MM:SSZ``）。
+
+    接受带时区/无时区的 ``datetime`` 或可解析的 ISO-8601 字符串；带偏移的值
+    转换到 UTC，无时区值按 UTC 解释（与 ``policy.evaluate_request`` 的 ``now``
+    语义一致）。不读取系统时钟。
+    """
+    if isinstance(value, str):
+        text = value.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"clock returned an invalid ISO-8601 timestamp: {value!r}") from exc
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        raise TypeError("clock must return a datetime or an ISO-8601 string")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class ACPsGateway:
     """ACPs 执行点：能力登记 + 同意凭据 + 策略 + 脱敏 + 审计。"""
 
@@ -104,12 +129,12 @@ class ACPsGateway:
         ledger: AuditLedger,
         *,
         registry: LocalRegistry | None = None,
-        clock: Callable[[], datetime] | None = None,
+        clock: Callable[[], datetime | str] | None = None,
     ) -> None:
         self.ledger = ledger
         self.registry = registry if registry is not None else LocalRegistry()
         self.consents: dict[str, ConsentGrant] = {}
-        self.clock: Callable[[], datetime] = (
+        self.clock: Callable[[], datetime | str] = (
             clock if clock is not None else (lambda: datetime.now(timezone.utc))
         )
 
@@ -223,7 +248,8 @@ class ACPsGateway:
             consent_id=consent_id,
             trace_id=trace,
         )
-        decision = evaluate_request(request, capability, actor_state, consent, self.clock())
+        now = self.clock()
+        decision = evaluate_request(request, capability, actor_state, consent, now)
 
         allowed = decision.allowed
         obligations = list(decision.obligations)
@@ -240,6 +266,7 @@ class ACPsGateway:
                 "event_type": "interaction.decision",
                 "trace_id": trace,
                 "actor": actor,
+                "ts": _iso_z(now),
                 "capability_id": tool_name,
                 "binding": "mcp",
                 "purpose": purpose,
@@ -328,7 +355,8 @@ class ACPsGateway:
             consent_id=consent_id,
             trace_id=trace,
         )
-        decision = evaluate_request(request, capability, actor_state, consent, self.clock())
+        now = self.clock()
+        decision = evaluate_request(request, capability, actor_state, consent, now)
 
         allowed = decision.allowed
         obligations = list(decision.obligations)
@@ -347,6 +375,7 @@ class ACPsGateway:
                 "event_type": "interaction.decision",
                 "trace_id": trace,
                 "actor": actor,
+                "ts": _iso_z(now),
                 "capability_id": skill_id,
                 "binding": "a2a",
                 "purpose": purpose,

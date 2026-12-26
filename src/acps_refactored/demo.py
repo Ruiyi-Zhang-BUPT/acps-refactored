@@ -21,9 +21,10 @@
     demo-a2a-allow  research_brief 有同意 + 手机号 → 脱敏后允许
     demo-a2a-deny   research_brief 撤销同意后 → CONSENT_REVOKED，不调用下游
 
-所有数据均为合成数据；时钟固定为 ``FIXED_NOW``（账本 ``ts`` 为写入时的真实
-UTC 时间，见票 08：ts 可为实时）。对同一 ``out_dir`` 重复运行会先移除自己
-写出的五份证据文件再重建，因此计数与 report.json 语义一致。
+所有数据均为合成数据；时钟固定为 ``FIXED_NOW``：策略判定、一致性用例的
+``now``、``report.generated_at`` 与每条账本记录的 ``ts`` 都取自它
+（UTC ``YYYY-MM-DDTHH:MM:SSZ``）。对同一 ``out_dir`` 重复运行会先移除自己
+写出的五份证据文件再重建，因此计数与 report.json 语义一致，证据可复现。
 
 边界：v0.1 是演示级参考原型，不是生产系统，也不构成合规认证；下游均为进程内
 stub；本地哈希链无法独自发现整链重写或尾部截断。``conformance-cases.json``
@@ -56,7 +57,7 @@ from .models import ConsentGrant, DataClass, InvocationResult, PolicyRequest
 __all__ = ["FIXED_NOW", "run_demo"]
 
 FIXED_NOW = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
-"""演示的固定时钟；``report.json`` 的 ``generated_at`` 与一致性用例的 ``now``。"""
+"""演示的固定时钟；``report.json`` 的 ``generated_at``、账本 ``ts`` 与一致性用例的 ``now``。"""
 
 REPORT_SCHEMA = "acps-r-demo-report/v0.1"
 
