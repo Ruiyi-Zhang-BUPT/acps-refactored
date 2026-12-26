@@ -124,3 +124,4 @@ class InvocationResult:
     result: Any = None
     trace_id: str = ""
     audit_seq: int | None = None
+    effective_classes: tuple[DataClass, ...] = field(default_factory=tuple)
