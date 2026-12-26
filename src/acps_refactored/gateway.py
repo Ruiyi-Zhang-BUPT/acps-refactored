@@ -1,4 +1,4 @@
-"""ACPs-R v0.1 统一网关：MCP 绑定端到端主链路（ticket 05）。
+"""ACPs-R v0.1 统一网关：MCP / A2A 绑定端到端主链路（ticket 05 / 06）。
 
 一次 ``invoke_mcp_tool`` 的顺序::
 
@@ -25,19 +25,25 @@
   ``reasons``、``obligations``、``data_classes``、``consent_id``、``request_digest``、
   ``forwarded_digest``（拒绝为 None）、``masked``；``seq`` 由账本赋值并作为
   ``audit_seq`` 返回，事件内不含 ``audit_seq``。
-* ticket 06 的 ``invoke_a2a_skill`` 可复用本类的 registry/consents/ledger/clock 与
-  同样的「评估 → 义务 → 转发 → 审计」结构。
+* ``register_a2a_agent`` 把 Agent Card 的 skills 登记为 ``binding="a2a"`` 的能力；
+  ``invoke_a2a_skill`` 复用本类的 registry/consents/ledger/clock 与同样的
+  「评估 → 义务 → 转发 → 审计」结构：payload 是整条 A2A message，默认脱敏
+  （含 ``parts[].data`` 嵌套），允许时才调用 ``agent.send_message(forwarded)``；
+  审计另带 ``message_id=message.get("messageId")`` 与
+  ``task_id=message.get("taskId")``。未登记、或同 id 但 ``binding != "a2a"``
+  的能力同样按 ``capability=None``（``CAPABILITY_UNKNOWN``）处理。
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Any
 
 from . import reasons
+from .adapters.a2a import A2AAgentStub, capabilities_from_agent_card
 from .adapters.mcp import McpToolStub, capabilities_from_mcp_tools
 from .audit import AuditLedger
 from .crypto import canonical_json, sm3_hex
@@ -93,6 +99,34 @@ class ACPsGateway:
         """把 MCP ``tools/list`` 登记为能力；不自动把 actor 置为 ACTIVE。"""
         capabilities = capabilities_from_mcp_tools(
             tools,
+            allowed_purposes=tuple(allowed_purposes or ()),
+            max_data_class=max_data_class,
+            allow_raw_sensitive=allow_raw_sensitive,
+            retention_days=retention_days,
+        )
+        return [
+            self.registry.register(capability, agent_aic, endpoint=endpoint)
+            for capability in capabilities
+        ]
+
+    def register_a2a_agent(
+        self,
+        agent_aic: str,
+        card: dict,
+        *,
+        allowed_purposes: tuple[str, ...] | list[str] = ("research",),
+        max_data_class: DataClass | str = DataClass.SENSITIVE_PERSONAL,
+        allow_raw_sensitive: bool = False,
+        retention_days: int = 30,
+        endpoint: str = "",
+    ) -> list[CapabilityRecord]:
+        """把 A2A Agent Card 的 skills 登记为 ``binding="a2a"`` 的能力。
+
+        不自动把 actor 置为 ACTIVE，也不写审计（与 ``register_mcp_server`` 一致）。
+        """
+        capabilities = capabilities_from_agent_card(
+            card,
+            agent_aic,
             allowed_purposes=tuple(allowed_purposes or ()),
             max_data_class=max_data_class,
             allow_raw_sensitive=allow_raw_sensitive,
@@ -201,6 +235,111 @@ class ACPsGateway:
         forwarded_digest = sm3_hex(canonical_json(forwarded_payload))
         try:
             result = stub.call_tool(tool_name, forwarded_payload)
+        except Exception as exc:
+            # only the exception type is recorded; the message may embed raw payload
+            audit("error", forwarded_digest, type(exc).__name__)
+            raise
+
+        seq = audit("allow", forwarded_digest)
+        return InvocationResult(
+            allowed=True,
+            reason_codes=list(decision.reason_codes),
+            obligations=obligations,
+            forwarded_payload=forwarded_payload,
+            result=result,
+            trace_id=trace,
+            audit_seq=seq,
+        )
+
+    # ----------------------------------------------------------- A2A 调用
+
+    def invoke_a2a_skill(
+        self,
+        *,
+        actor: str,
+        skill_id: str,
+        message: dict,
+        purpose: str,
+        consent_id: str | None,
+        agent: A2AAgentStub,
+        trace_id: str | None = None,
+    ) -> InvocationResult:
+        """经策略、默认脱敏、审计后调用 A2A stub（拒绝时不调用下游）。
+
+        与 ``invoke_mcp_tool`` 的唯一语义差异：payload 是整条 A2A message，
+        下游方法是 ``agent.send_message(forwarded)``，审计多出 ``message_id`` /
+        ``task_id`` 两个定位字段（取自原始 message）。
+        """
+        trace = trace_id if trace_id else uuid.uuid4().hex
+
+        record = self.registry.get(skill_id)
+        capability = None
+        if record is not None and record.capability.binding == "a2a":
+            capability = record.capability
+
+        actor_state = self.registry.get_actor_state(actor)
+        consent = self.consents.get(consent_id) if consent_id else None
+
+        request = PolicyRequest(
+            actor=actor,
+            capability_id=skill_id,
+            purpose=purpose,
+            payload=message,
+            consent_id=consent_id,
+            trace_id=trace,
+        )
+        decision = evaluate_request(request, capability, actor_state, consent, self.clock())
+
+        allowed = decision.allowed
+        obligations = list(decision.obligations)
+        masked = reasons.OBLIGATION_MASK in obligations
+        if allowed:
+            forwarded_payload: Any = mask_payload(message) if masked else message
+        else:
+            forwarded_payload = None
+
+        request_digest = sm3_hex(canonical_json(message))
+        message_id = message.get("messageId") if isinstance(message, Mapping) else None
+        task_id = message.get("taskId") if isinstance(message, Mapping) else None
+
+        def audit(decision_label: str, forwarded_digest: str | None, error_type: str | None = None) -> int:
+            event: dict[str, Any] = {
+                "event_type": "interaction.decision",
+                "trace_id": trace,
+                "actor": actor,
+                "capability_id": skill_id,
+                "binding": "a2a",
+                "purpose": purpose,
+                "decision": decision_label,
+                "reasons": list(decision.reason_codes),
+                "obligations": obligations,
+                "data_classes": [item.value for item in decision.effective_classes],
+                "consent_id": consent_id,
+                "message_id": message_id,
+                "task_id": task_id,
+                "request_digest": request_digest,
+                "forwarded_digest": forwarded_digest,
+                "masked": masked,
+            }
+            if error_type is not None:
+                event["error_type"] = error_type
+            return int(self.ledger.append(event)["seq"])
+
+        if not allowed:
+            seq = audit("deny", None)
+            return InvocationResult(
+                allowed=False,
+                reason_codes=list(decision.reason_codes),
+                obligations=obligations,
+                forwarded_payload=None,
+                result=None,
+                trace_id=trace,
+                audit_seq=seq,
+            )
+
+        forwarded_digest = sm3_hex(canonical_json(forwarded_payload))
+        try:
+            result = agent.send_message(forwarded_payload)
         except Exception as exc:
             # only the exception type is recorded; the message may embed raw payload
             audit("error", forwarded_digest, type(exc).__name__)
