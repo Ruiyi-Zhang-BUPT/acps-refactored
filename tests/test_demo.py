@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from acps_refactored import __version__
-from acps_refactored.audit import AuditLedger
+from acps_refactored.audit import AuditLedger, verify_ledger_file
 from acps_refactored.cli import main
 from acps_refactored.demo import FIXED_NOW, run_demo
 
@@ -486,3 +487,32 @@ def test_cli_verify_returns_one_for_a_missing_ledger_without_creating_it(
     captured = capsys.readouterr()
     assert "verify: FAIL" in captured.out
     assert not missing.exists()
+
+
+def test_cli_verify_accepts_a_read_only_ledger_and_rejects_a_tampered_copy(
+    tmp_path, capsys
+):
+    ledger_path = tmp_path / "readonly-ledger.jsonl"
+    AuditLedger(ledger_path).append(
+        {"event_type": "vault.reveal", "decision": "allow", "reasons": []}
+    )
+    os.chmod(ledger_path, 0o444)
+    try:
+        assert verify_ledger_file(ledger_path) == (True, 1, None)
+        assert main(["verify", str(ledger_path)]) == 0
+        captured = capsys.readouterr()
+        assert "verify: OK" in captured.out
+        assert "count=1" in captured.out
+        if os.name == "posix":
+            assert stat.S_IMODE(ledger_path.stat().st_mode) == 0o444
+
+        tampered = tmp_path / "tampered-readonly.jsonl"
+        tampered.write_text(
+            ledger_path.read_text(encoding="utf-8").replace('"allow"', '"deny"'),
+            encoding="utf-8",
+        )
+        os.chmod(tampered, 0o444)
+        assert main(["verify", str(tampered)]) == 1
+        assert "verify: FAIL" in capsys.readouterr().out
+    finally:
+        os.chmod(ledger_path, 0o600)

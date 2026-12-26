@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 from datetime import date
 from typing import Any
 
@@ -142,9 +143,10 @@ def mask_payload(payload: Any, allow_raw_classes: Any = ()) -> Any:
     """递归脱敏敏感类字段；返回新对象，不修改入参。
 
     ``allow_raw_classes`` 内的数据级别保留原值（可传 ``DataClass`` 或字符串，
-    也可传单个值）；检测仍会报告这些类别的 PII。掩码结果再掩码保持不变。
+    也可传单个值）；检测仍会报告这些类别的 PII。命中放行类时返回入参的深拷贝
+    （``deepcopy``），因此返回值始终不是入参本身。掩码结果再掩码保持不变。
     """
     allowed = _allowed_classes(allow_raw_classes)
     if DataClass.SENSITIVE_PERSONAL in allowed:
-        return payload
+        return deepcopy(payload)
     return _mask_value(payload)

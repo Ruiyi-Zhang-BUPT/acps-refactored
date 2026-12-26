@@ -145,6 +145,21 @@ def test_allow_raw_classes_keeps_raw_values_while_detection_still_reports_them()
     assert detect_pii(payload) == {"sensitive_personal": ["$.phone", "$.email"]}
 
 
+def test_allow_raw_classes_fast_path_returns_a_deep_copy_not_the_input():
+    payload = {"phone": "13800138000", "nested": {"tags": ["raw"]}}
+
+    for allowed in ("sensitive_personal", DataClass.SENSITIVE_PERSONAL):
+        result = mask_payload(payload, allow_raw_classes=allowed)
+        assert result == payload
+        assert result is not payload
+        assert result["nested"] is not payload["nested"]
+        assert result["nested"]["tags"] is not payload["nested"]["tags"]
+
+    result = mask_payload(payload, allow_raw_classes="sensitive_personal")
+    result["nested"]["tags"].append("changed")
+    assert payload == {"phone": "13800138000", "nested": {"tags": ["raw"]}}
+
+
 def test_root_string_and_quoted_bracket_paths():
     assert detect_pii("13800138000") == {"sensitive_personal": ["$"]}
     assert mask_payload("13800138000") == "138****8000"

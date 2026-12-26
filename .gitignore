@@ -4,3 +4,6 @@ __pycache__/
 .pytest_cache/
 evidence/demo-out/
 .worktrees/
+
+# 构建元数据（由 pip/setuptools 再生，不纳入版本库）
+*.egg-info/

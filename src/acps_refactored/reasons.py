@@ -1,4 +1,13 @@
-"""公开策略理由码与义务常量（稳定契约，测试与报告引用）。"""
+"""公开策略理由码与义务常量（稳定契约，测试与报告引用）。
+
+``ALL_REASON_CODES`` 枚举 ``policy.evaluate_request`` 可能发出的策略理由码，并按该
+函数实际的固定发出顺序排列，便于阅读与统计；它只是枚举/建议顺序，**不是顺序
+契约**——具体决定的 ``reason_codes`` 顺序以策略函数实际输出为准。
+
+``VAULT_REASON_CODES`` 单独枚举 Vault 审计事件（``vault.protect`` / ``vault.reveal``）
+的 ``reasons`` 可能出现的理由码；它们不属于策略决定理由码，不混入
+``ALL_REASON_CODES``。
+"""
 
 from __future__ import annotations
 
@@ -18,14 +27,24 @@ ALL_REASON_CODES = (
     CAPABILITY_UNKNOWN,
     ACTOR_NOT_ACTIVE,
     CONSENT_MISSING,
-    CONSENT_EXPIRED,
     CONSENT_REVOKED,
+    CONSENT_EXPIRED,
     CONSENT_SCOPE_MISMATCH,
     CONSENT_PURPOSE_MISMATCH,
     CONSENT_CLASS_MISMATCH,
     PURPOSE_NOT_ALLOWED,
     CLASS_EXCEEDS_CAPABILITY,
     FIELD_NOT_REGISTERED,
+)
+
+VAULT_PURPOSE_NOT_ALLOWED = "VAULT_PURPOSE_NOT_ALLOWED"
+VAULT_UNKNOWN_TOKEN = "VAULT_UNKNOWN_TOKEN"
+VAULT_DECRYPT_FAILED = "VAULT_DECRYPT_FAILED"
+
+VAULT_REASON_CODES = (
+    VAULT_PURPOSE_NOT_ALLOWED,
+    VAULT_UNKNOWN_TOKEN,
+    VAULT_DECRYPT_FAILED,
 )
 
 OBLIGATION_MASK = "MASK"

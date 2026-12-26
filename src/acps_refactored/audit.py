@@ -27,7 +27,7 @@ from typing import Any
 
 from .crypto import canonical_json, sm3_hex
 
-__all__ = ["AuditLedger", "GENESIS_PREV_HASH"]
+__all__ = ["AuditLedger", "GENESIS_PREV_HASH", "verify_ledger_file"]
 
 GENESIS_PREV_HASH = "0" * 64
 """创世记录的 ``prev_hash``。"""
@@ -45,6 +45,50 @@ def _hash_record(record_without_hash: Mapping[str, Any], prev_hash: str) -> str:
     return sm3_hex(prev_hash + "\n" + canonical_json(dict(record_without_hash)))
 
 
+def _verify_non_empty_lines(lines: list[bytes]) -> tuple[bool, int, int | None]:
+    """按公开定义核验非空行；返回 ``(ok, count, first_bad_seq)``。"""
+    count = len(lines)
+    prev_hash = GENESIS_PREV_HASH
+    for position, raw_line in enumerate(lines, start=1):
+        try:
+            record = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return False, count, position
+        if not isinstance(record, dict):
+            return False, count, position
+        seq = record.get("seq")
+        stored_prev_hash = record.get("prev_hash")
+        stored_hash = record.get("hash")
+        if (
+            type(seq) is not int
+            or seq != position
+            or stored_prev_hash != prev_hash
+            or not isinstance(stored_hash, str)
+        ):
+            return False, count, position
+        body = {key: value for key, value in record.items() if key != "hash"}
+        if stored_hash != _hash_record(body, prev_hash):
+            return False, count, position
+        prev_hash = stored_hash
+    return True, count, None
+
+
+def verify_ledger_file(path: str | os.PathLike[str]) -> tuple[bool, int, int | None]:
+    """只读核验 JSONL 审计账本文件，返回 ``(ok, count, first_bad_seq)``。
+
+    判定语义与 :meth:`AuditLedger.verify` 相同，但只读取文件：不创建文件、不要求
+    写权限、也不尝试 ``chmod``，因此对只读（如 ``0444``）账本/介质同样可用。
+    文件不存在或为空视为空账本 ``(True, 0, None)``；读文件失败时 ``OSError`` 原样
+    抛出（CLI 会将其报告为核验失败）。
+    """
+    try:
+        raw = Path(path).read_bytes()
+    except FileNotFoundError:
+        return True, 0, None
+    lines = [line for line in raw.split(b"\n") if line.strip()]
+    return _verify_non_empty_lines(lines)
+
+
 class AuditLedger:
     """追加式 JSONL 审计账本。
 
@@ -52,6 +96,8 @@ class AuditLedger:
     首次追加前会从最后一条记录读出 ``seq`` 与 ``hash`` 续链，旧记录原样保留。
 
     ``verify()`` 与 ``trace()``/``records()`` 每次都重新读盘，不信任内存状态。
+    仅核验已有账本、且不要求写权限时，用模块级只读函数
+    :func:`verify_ledger_file`（它不会创建文件或改权限）。
     """
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
@@ -124,31 +170,7 @@ class AuditLedger:
         JSON 损坏、不是对象、``seq`` 不连续、``prev_hash`` 不衔接或 ``hash`` 不匹配都算失败。
         尾记录被整行截掉属于本地哈希链的固有盲区，需靠外部锚定发现。
         """
-        lines = self._non_empty_lines()
-        count = len(lines)
-        prev_hash = GENESIS_PREV_HASH
-        for position, raw_line in enumerate(lines, start=1):
-            try:
-                record = json.loads(raw_line.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                return False, count, position
-            if not isinstance(record, dict):
-                return False, count, position
-            seq = record.get("seq")
-            stored_prev_hash = record.get("prev_hash")
-            stored_hash = record.get("hash")
-            if (
-                type(seq) is not int
-                or seq != position
-                or stored_prev_hash != prev_hash
-                or not isinstance(stored_hash, str)
-            ):
-                return False, count, position
-            body = {key: value for key, value in record.items() if key != "hash"}
-            if stored_hash != _hash_record(body, prev_hash):
-                return False, count, position
-            prev_hash = stored_hash
-        return True, count, None
+        return _verify_non_empty_lines(self._non_empty_lines())
 
     def trace(self, trace_id: str) -> list[dict[str, Any]]:
         """返回 ``trace_id`` 相同的全部记录，按 ``seq`` 升序（无匹配返回 ``[]``）。"""

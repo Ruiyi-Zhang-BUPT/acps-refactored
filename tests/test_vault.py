@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from acps_refactored import reasons
 from acps_refactored.audit import AuditLedger
 from acps_refactored.crypto import sm3_hex
 from acps_refactored.errors import VaultAccessDenied, VaultError
@@ -364,5 +365,62 @@ def test_state_tampering_is_detected_and_audited_as_deny(tmp_path):
     events = list(ledger.records())
     assert events[-1]["event_type"] == "vault.reveal"
     assert events[-1]["decision"] == "deny"
-    assert "DECRYPT_FAILED" in events[-1].get("reasons", [])
+    assert events[-1]["reasons"] == [reasons.VAULT_DECRYPT_FAILED]
+    assert "capability_id" not in events[-1]
     assert ledger.verify() == (True, 2, None)
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_reveal_denials_use_registered_vault_reason_codes_without_fake_capability_id(tmp_path):
+    state = tmp_path / "vault.json"
+    ledger = AuditLedger(tmp_path / "audit.jsonl")
+    vault = Vault(state, ledger=ledger, allowed_purposes=["reid"])
+    token = vault.protect(RAW)
+
+    with pytest.raises(VaultAccessDenied):
+        vault.reveal(token, purpose="marketing", actor="agent")
+    with pytest.raises(VaultError):
+        vault.reveal("vt_" + "0" * 32, purpose="reid", actor="agent")
+
+    events = list(ledger.records())
+    assert events[1]["event_type"] == "vault.reveal"
+    assert events[1]["reasons"] == [reasons.VAULT_PURPOSE_NOT_ALLOWED]
+    assert events[2]["reasons"] == [reasons.VAULT_UNKNOWN_TOKEN]
+    for event in events:
+        assert set(event.get("reasons", ())) <= set(reasons.VAULT_REASON_CODES)
+        assert "capability_id" not in event
+        assert event["event_type"] in ("vault.protect", "vault.reveal")
+
+
+def test_reopening_existing_state_tightens_permissions_to_0600(tmp_path):
+    if os.name != "posix":
+        pytest.skip("POSIX permission bits only")
+    state = tmp_path / "vault.json"
+    token = Vault(state, allowed_purposes=["reid"]).protect(RAW)
+    os.chmod(state, 0o644)
+
+    reopened = Vault(state, allowed_purposes=["reid"])
+
+    assert stat.S_IMODE(state.stat().st_mode) == 0o600
+    assert reopened.reveal(token, purpose="reid", actor="agent") == RAW
+
+
+def test_reopening_tolerates_a_failing_chmod_while_loading_state(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX permission bits only")
+    state = tmp_path / "vault.json"
+    token = Vault(state, allowed_purposes=["reid"]).protect(RAW)
+    os.chmod(state, 0o644)
+    real_chmod = os.chmod
+
+    def failing_chmod(path, mode, *args, **kwargs):
+        if Path(path) == state:
+            raise OSError("chmod not supported here")
+        return real_chmod(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("acps_refactored.vault.os.chmod", failing_chmod)
+
+    reopened = Vault(state, allowed_purposes=["reid"])
+    assert reopened.reveal(token, purpose="reid", actor="agent") == RAW

@@ -245,3 +245,19 @@ def test_agent_stub_send_message_rejects_invalid_messages_without_recording(bad)
     with pytest.raises(ValueError):
         stub.send_message(bad)  # type: ignore[arg-type]
     assert stub.calls == []
+
+
+def test_adapters_package_exports_both_bindings_public_symbols():
+    from acps_refactored import adapters
+    from acps_refactored.adapters.mcp import McpToolStub, capabilities_from_mcp_tools
+
+    assert adapters.A2AAgentStub is A2AAgentStub
+    assert adapters.capabilities_from_agent_card is capabilities_from_agent_card
+    assert adapters.McpToolStub is McpToolStub
+    assert adapters.capabilities_from_mcp_tools is capabilities_from_mcp_tools
+    assert set(adapters.__all__) == {
+        "McpToolStub",
+        "capabilities_from_mcp_tools",
+        "A2AAgentStub",
+        "capabilities_from_agent_card",
+    }

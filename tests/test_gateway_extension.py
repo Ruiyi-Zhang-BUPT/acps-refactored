@@ -272,3 +272,97 @@ def test_a2a_legacy_call_without_declared_classes_still_works(tmp_path):
     assert result.allowed is True
     assert result.effective_classes == ()
     assert agent.calls == [a2a_message()]
+
+
+# --------------------------------------------------- declared_classes input normalization
+
+
+@pytest.mark.parametrize("declared", ["internal", DataClass.INTERNAL])
+def test_mcp_declared_classes_accepts_a_single_value(tmp_path, declared):
+    gateway, _, stub = make_mcp(tmp_path, max_data_class="internal")
+    gateway.grant_consent(consent(TOOL, data_classes=(DataClass.INTERNAL,)))
+
+    result = invoke_mcp(gateway, stub, declared_classes=declared)
+
+    assert result.allowed is True
+    assert result.effective_classes == (DataClass.INTERNAL,)
+    assert stub.calls == [(TOOL, {"query": "quarterly notes"})]
+
+
+@pytest.mark.parametrize("declared", ["internal", DataClass.INTERNAL])
+def test_a2a_declared_classes_accepts_a_single_value(tmp_path, declared):
+    gateway, _, agent = make_a2a(tmp_path, max_data_class="internal")
+    gateway.grant_consent(consent(SKILL, data_classes=(DataClass.INTERNAL,)))
+
+    result = invoke_a2a(gateway, agent, declared_classes=declared)
+
+    assert result.allowed is True
+    assert result.effective_classes == (DataClass.INTERNAL,)
+    assert agent.calls == [a2a_message()]
+
+
+def test_mcp_explicit_none_declared_classes_is_treated_as_empty(tmp_path):
+    gateway, _, stub = make_mcp(tmp_path)
+    gateway.grant_consent(consent(TOOL, data_classes=(DataClass.SENSITIVE_PERSONAL,)))
+
+    result = gateway.invoke_mcp_tool(
+        actor=ACTOR,
+        tool_name=TOOL,
+        arguments={"query": "quarterly notes"},
+        purpose="research",
+        consent_id="consent-001",
+        stub=stub,
+        trace_id=TRACE,
+        declared_classes=None,
+    )
+
+    assert result.allowed is True
+    assert result.effective_classes == ()
+    assert stub.calls == [(TOOL, {"query": "quarterly notes"})]
+
+
+def test_a2a_explicit_none_declared_classes_is_treated_as_empty(tmp_path):
+    gateway, _, agent = make_a2a(tmp_path)
+    gateway.grant_consent(consent(SKILL, data_classes=(DataClass.SENSITIVE_PERSONAL,)))
+
+    result = gateway.invoke_a2a_skill(
+        actor=ACTOR,
+        skill_id=SKILL,
+        message=a2a_message(),
+        purpose="research",
+        consent_id="consent-001",
+        agent=agent,
+        trace_id=TRACE,
+        declared_classes=None,
+    )
+
+    assert result.allowed is True
+    assert result.effective_classes == ()
+    assert agent.calls == [a2a_message()]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [123, object(), b"internal", {"internal": True}, [123], ["internal", None]],
+)
+def test_mcp_invalid_declared_classes_raise_type_error_without_audit(tmp_path, bad):
+    gateway, _, stub = make_mcp(tmp_path)
+    gateway.grant_consent(consent(TOOL, data_classes=(DataClass.SENSITIVE_PERSONAL,)))
+
+    with pytest.raises(TypeError):
+        invoke_mcp(gateway, stub, declared_classes=bad)
+
+    assert stub.calls == []
+    assert list(gateway.ledger.records()) == []
+
+
+@pytest.mark.parametrize("bad", [123, object(), [object()], ["internal", 3.5]])
+def test_a2a_invalid_declared_classes_raise_type_error_without_audit(tmp_path, bad):
+    gateway, _, agent = make_a2a(tmp_path)
+    gateway.grant_consent(consent(SKILL, data_classes=(DataClass.SENSITIVE_PERSONAL,)))
+
+    with pytest.raises(TypeError):
+        invoke_a2a(gateway, agent, declared_classes=bad)
+
+    assert agent.calls == []
+    assert list(gateway.ledger.records()) == []
