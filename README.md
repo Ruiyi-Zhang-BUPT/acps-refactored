@@ -1,5 +1,7 @@
 # acps-refactored — ACPs 重构版（ACPs-R）v0.1 共享核心
 
+[![CI](https://github.com/Ruiyi-Zhang-BUPT/acps-refactored/actions/workflows/ci.yml/badge.svg)](https://github.com/Ruiyi-Zhang-BUPT/acps-refactored/actions/workflows/ci.yml) [![CodeQL](https://github.com/Ruiyi-Zhang-BUPT/acps-refactored/actions/workflows/codeql.yml/badge.svg)](https://github.com/Ruiyi-Zhang-BUPT/acps-refactored/actions/workflows/codeql.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 Python 3.12+ 共享包：ACPs 治理语义 + MCP Binding + A2A Binding + 393 号文合规控制。
 被 `zhangruiyi-felix-deerflow`、`zhangruiyi-felix-chatdev`、`zhangruiyi-felix-pilotdeck`
 三个本地重构项目共同依赖；`zhangruiyi-felix-testtools` 用独立 oracle 验证它导出的交互轨迹。
@@ -104,3 +106,11 @@ assert report["ledger"]["verify"][0] is True
 > 原始个人数据只允许使用合成测试数据。`conformance-cases.json` 中的输入快照
 > 也只使用合成数据。本地 SM3 哈希链不能独自发现整链重写或尾部截断；
 > 账本 `verify` 只覆盖本地文件的一致性。
+
+## 许可与上游
+
+本仓库原创代码以 **Apache License 2.0** 发布（见 `LICENSE`、`NOTICE`、`CHANGELOG.md`）。
+本仓库是研究原型，不包含上游源码；涉及的上游项目及其许可证（仅作事实说明）：
+DeerFlow（MIT）、ChatDev（Apache-2.0）、PilotDeck（AGPL-3.0-only）。若复用上游代码/素材，请遵守其相应许可证。
+
+安全披露：见 `SECURITY.md`（使用 GitHub 私密漏洞报告）；贡献指南：`CONTRIBUTING.md`。
