@@ -6,7 +6,8 @@
         用固定合成数据生成五份演示证据（见 :mod:`acps_refactored.demo`）。
 
     python -m acps_refactored.cli verify LEDGER
-        用 :class:`acps_refactored.audit.AuditLedger` 重新核验 JSONL 审计账本；
+        用只读路径 :func:`acps_refactored.audit.verify_ledger_file` 重新核验 JSONL
+        审计账本（只读文件也可核验，不需要写权限，也不会创建/修改账本）；
         通过返回 0，失败（含账本不存在/无法解析）返回 1。
 """
 
@@ -16,7 +17,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from .audit import AuditLedger
+from .audit import verify_ledger_file
 from .demo import run_demo
 
 __all__ = ["build_parser", "main"]
@@ -67,11 +68,10 @@ def _verify_command(ledger_path: str) -> int:
         print(f"verify: FAIL: ledger not found: {path}", flush=True)
         return 1
     try:
-        ledger = AuditLedger(path)
+        ok, count, first_bad_seq = verify_ledger_file(path)
     except OSError as exc:  # e.g. path is a directory or unreadable
         print(f"verify: FAIL: cannot open ledger {path}: {exc}", flush=True)
         return 1
-    ok, count, first_bad_seq = ledger.verify()
     if ok:
         print(f"verify: OK: count={count} first_bad_seq={first_bad_seq}")
         return 0

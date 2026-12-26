@@ -62,6 +62,40 @@ from .registry import LocalRegistry
 __all__ = ["ACPsGateway"]
 
 
+def _coerce_declared_classes(
+    declared_classes: Iterable[DataClass | str] | DataClass | str | None,
+) -> tuple[DataClass, ...]:
+    """把 ``declared_classes`` 归一为 ``DataClass`` 元组。
+
+    接受单个 ``str``/``DataClass``、它们的任意可迭代对象，或 ``None``（视为空）。
+    单个字符串按一个级别处理（不逐字符拆分）；其余非可迭代或元素类型非法时抛
+    清晰的 ``TypeError``。
+    """
+    if declared_classes is None:
+        return ()
+    if isinstance(declared_classes, (str, DataClass)):
+        items: tuple[Any, ...] = (declared_classes,)
+    elif isinstance(declared_classes, (bytes, bytearray, memoryview, Mapping)):
+        raise TypeError(
+            "declared_classes must be a DataClass, a str, "
+            "or an iterable of DataClass/str values"
+        )
+    else:
+        try:
+            items = tuple(declared_classes)
+        except TypeError:
+            raise TypeError(
+                "declared_classes must be a DataClass, a str, "
+                "or an iterable of DataClass/str values"
+            ) from None
+    normalized: list[DataClass] = []
+    for item in items:
+        if not isinstance(item, (str, DataClass)):
+            raise TypeError("declared_classes must contain only DataClass or str values")
+        normalized.append(DataClass.from_value(item))
+    return tuple(normalized)
+
+
 class ACPsGateway:
     """ACPs 执行点：能力登记 + 同意凭据 + 策略 + 脱敏 + 审计。"""
 
@@ -167,7 +201,7 @@ class ACPsGateway:
         consent_id: str | None,
         stub: McpToolStub,
         trace_id: str | None = None,
-        declared_classes: Iterable[DataClass | str] = (),
+        declared_classes: Iterable[DataClass | str] | DataClass | str | None = (),
     ) -> InvocationResult:
         """经策略、默认脱敏、审计后调用 MCP stub（拒绝时不调用下游）。"""
         trace = trace_id if trace_id else uuid.uuid4().hex
@@ -184,9 +218,7 @@ class ACPsGateway:
             actor=actor,
             capability_id=tool_name,
             purpose=purpose,
-            declared_classes=tuple(
-                DataClass.from_value(item) for item in declared_classes
-            ),
+            declared_classes=_coerce_declared_classes(declared_classes),
             payload=arguments,
             consent_id=consent_id,
             trace_id=trace,
@@ -269,7 +301,7 @@ class ACPsGateway:
         consent_id: str | None,
         agent: A2AAgentStub,
         trace_id: str | None = None,
-        declared_classes: Iterable[DataClass | str] = (),
+        declared_classes: Iterable[DataClass | str] | DataClass | str | None = (),
     ) -> InvocationResult:
         """经策略、默认脱敏、审计后调用 A2A stub（拒绝时不调用下游）。
 
@@ -291,9 +323,7 @@ class ACPsGateway:
             actor=actor,
             capability_id=skill_id,
             purpose=purpose,
-            declared_classes=tuple(
-                DataClass.from_value(item) for item in declared_classes
-            ),
+            declared_classes=_coerce_declared_classes(declared_classes),
             payload=message,
             consent_id=consent_id,
             trace_id=trace,

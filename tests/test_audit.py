@@ -380,3 +380,15 @@ def test_ledger_with_digest_only_events_does_not_contain_raw_phone_or_id(tmp_pat
         assert id_number not in serialized
         assert len(record["payload_digest"]) == 64
     assert ledger.verify() == (True, 2, None)
+
+
+def test_verify_ledger_file_is_read_only_and_does_not_create_a_missing_file(tmp_path):
+    from acps_refactored.audit import verify_ledger_file
+
+    missing = tmp_path / "missing.jsonl"
+    assert verify_ledger_file(missing) == (True, 0, None)
+    assert not missing.exists()
+
+    ledger = AuditLedger(tmp_path / "ledger.jsonl")
+    ledger.append({"event_type": "demo", "decision": "allow"})
+    assert verify_ledger_file(str(ledger.path)) == (True, 1, None)

@@ -7,11 +7,11 @@ class ACPSError(Exception):
     """所有 ACPs-R 业务异常的基类。"""
 
 
-class AICError(ValueError):
+class AICError(ACPSError, ValueError):
     """AIC 格式或校验码无效。"""
 
 
-class CryptoUnavailableError(RuntimeError):
+class CryptoUnavailableError(ACPSError, RuntimeError):
     """所需密码原语（默认 SM3）在该运行环境不可用。"""
 
 

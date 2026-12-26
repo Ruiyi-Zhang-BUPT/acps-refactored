@@ -22,8 +22,13 @@ Python 3.12+ 共享包：ACPs 治理语义 + MCP Binding + A2A Binding + 393 号
 PYTHONPATH=src .venv/bin/python -m acps_refactored.cli demo --out evidence/demo-out
 
 # 重新核验审计账本：通过返回 0；篡改 / 缺失 / 损坏返回 1
+# 只读核验（不需要写权限，不创建/修改文件）；chmod 0444 的归档账本同样可核验
 PYTHONPATH=src .venv/bin/python -m acps_refactored.cli verify evidence/demo-out/audit-ledger.jsonl
 ```
+
+`verify` 走只读路径 `audit.verify_ledger_file(path)`，不要求账本可写；需要续写审计时
+才构造 `AuditLedger`（其 `verify()` 语义保持不变）。`mask_payload` 在放行原值级别时
+也返回深拷贝（`allow_raw_classes` 命中时返回值不是入参本身）。
 
 `demo --out DIR` 写出五份证据文件；对同一 `DIR` 重复运行会先移除这五个同名文件再重建，
 计数与 `report.json` 语义一致（账本记录的 `ts` 为写入时的真实 UTC 时间，其余决定/计数/

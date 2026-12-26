@@ -28,8 +28,11 @@
 - ``protect`` 成功追加 ``event_type="vault.protect"``、``decision="allow"``；
 - 每次 ``reveal`` 调用都追加一条 ``event_type="vault.reveal"``：成功为
   ``decision="allow"``，未授权目的/未知 token/解密失败为 ``decision="deny"`` 并写
-  ``reasons``（``PURPOSE_NOT_ALLOWED``、``UNKNOWN_TOKEN``、``DECRYPT_FAILED``）；
-- 事件只含 ``token_digest = SM3(token)``，不写原值，也不写原始 token。
+  ``reasons``（``VAULT_PURPOSE_NOT_ALLOWED``、``VAULT_UNKNOWN_TOKEN``、
+  ``VAULT_DECRYPT_FAILED``，见 :data:`acps_refactored.reasons.VAULT_REASON_CODES`）；
+- 事件字段为 ``event_type``（``vault.protect`` / ``vault.reveal``）、``actor``、
+  ``purpose``、``token_digest = SM3(token)``、``decision``、``reasons``；不写
+  ``capability_id``，不写原值，也不写原始 token。
 """
 
 from __future__ import annotations
@@ -50,7 +53,11 @@ from typing import Any
 from .audit import AuditLedger
 from .crypto import canonical_json, sm3_hex
 from .errors import VaultAccessDenied, VaultError
-from .reasons import PURPOSE_NOT_ALLOWED
+from .reasons import (
+    VAULT_DECRYPT_FAILED,
+    VAULT_PURPOSE_NOT_ALLOWED,
+    VAULT_UNKNOWN_TOKEN,
+)
 
 __all__ = ["CryptoBox", "DemoSealedBox", "Vault"]
 
@@ -61,10 +68,6 @@ _BLOCK_LEN = 32
 _NONCE_LEN = 16
 _TAG_LEN = 32
 _MAGIC = b"DSB1"
-
-_REASON_UNKNOWN_TOKEN = "UNKNOWN_TOKEN"
-_REASON_DECRYPT_FAILED = "DECRYPT_FAILED"
-
 
 # --------------------------------------------------------------------------- CryptoBox
 
@@ -283,6 +286,12 @@ class Vault:
 
         self._path.parent.mkdir(parents=True, exist_ok=True)
         loaded = self._load_records()
+        if loaded is not None:
+            # 重开既有状态文件时也尽力收紧到 0600（与新建/保存路径的承诺一致）。
+            try:
+                os.chmod(self._path, 0o600)
+            except OSError:  # 权限收紧是尽力而为（例如不支持 chmod 的文件系统）
+                pass
         records: dict[str, dict[str, Any]] = loaded if loaded is not None else {}
 
         if box is None:
@@ -375,42 +384,38 @@ class Vault:
         _check_text(actor, "actor")
         with self._lock:
             if purpose not in self._allowed:
-                self._append_audit(
-                    event_type="vault.reveal",
+                self._audit_reveal(
                     actor=actor,
                     purpose=purpose,
                     token=token,
                     decision="deny",
-                    reasons=[PURPOSE_NOT_ALLOWED],
+                    reasons=[VAULT_PURPOSE_NOT_ALLOWED],
                 )
                 raise VaultAccessDenied(
                     f"purpose {purpose!r} is not authorized to reveal from this vault"
                 )
             record = self._records.get(token)
             if record is None:
-                self._append_audit(
-                    event_type="vault.reveal",
+                self._audit_reveal(
                     actor=actor,
                     purpose=purpose,
                     token=token,
                     decision="deny",
-                    reasons=[_REASON_UNKNOWN_TOKEN],
+                    reasons=[VAULT_UNKNOWN_TOKEN],
                 )
                 raise VaultError("unknown vault token")
             try:
                 value = self._decrypt_record(token, record)
             except VaultError:
-                self._append_audit(
-                    event_type="vault.reveal",
+                self._audit_reveal(
                     actor=actor,
                     purpose=purpose,
                     token=token,
                     decision="deny",
-                    reasons=[_REASON_DECRYPT_FAILED],
+                    reasons=[VAULT_DECRYPT_FAILED],
                 )
                 raise
-            self._append_audit(
-                event_type="vault.reveal",
+            self._audit_reveal(
                 actor=actor,
                 purpose=purpose,
                 token=token,
@@ -482,7 +487,6 @@ class Vault:
             return None
         event: dict[str, Any] = {
             "event_type": event_type,
-            "capability_id": event_type.replace(".", ":"),
             "actor": actor,
             "purpose": purpose,
             "token_digest": sm3_hex(token),
@@ -490,6 +494,25 @@ class Vault:
             "reasons": list(reasons),
         }
         return self._ledger.append(event)
+
+    def _audit_reveal(
+        self,
+        *,
+        actor: str,
+        purpose: str,
+        token: str,
+        decision: str,
+        reasons: list[str],
+    ) -> Any:
+        """写一条 ``vault.reveal`` 审计事件（成功与各类拒绝共用）。"""
+        return self._append_audit(
+            event_type="vault.reveal",
+            actor=actor,
+            purpose=purpose,
+            token=token,
+            decision=decision,
+            reasons=reasons,
+        )
 
     def _load_records(self) -> dict[str, dict[str, Any]] | None:
         try:
