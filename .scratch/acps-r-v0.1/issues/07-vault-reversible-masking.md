@@ -5,10 +5,14 @@
 
 **Blocked by:** 02, 04
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `protect(value, purpose)` 返回 token，不包含原值
-- [ ] `reveal(token, purpose, actor)` 仅在授权目的下还原并写审计；越权被拒
-- [ ] 落盘文件不含原值明文；重新加载后可还原
-- [ ] `CryptoBox` 有可替换接口；默认实现明确标注
-- [ ] pytest 覆盖 protect/reveal/越权/审计/重开
+- [x] `protect(value, purpose)` 返回 token，不包含原值
+- [x] `reveal(token, purpose, actor)` 仅在授权目的下还原并写审计；越权被拒
+- [x] 落盘文件不含原值明文；重新加载后可还原
+- [x] `CryptoBox` 有可替换接口；默认实现明确标注
+- [x] pytest 覆盖 protect/reveal/越权/审计/重开
+
+## Comments
+
+- 2026-12-26 lead: 已合并 integration/acps-r-v0.1，全量 pytest 189 passed。
