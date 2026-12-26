@@ -31,8 +31,9 @@ PYTHONPATH=src .venv/bin/python -m acps_refactored.cli verify evidence/demo-out/
 也返回深拷贝（`allow_raw_classes` 命中时返回值不是入参本身）。
 
 `demo --out DIR` 写出五份证据文件；对同一 `DIR` 重复运行会先移除这五个同名文件再重建，
-计数与 `report.json` 语义一致（账本记录的 `ts` 为写入时的真实 UTC 时间，其余决定/计数/
-理由码/转发载荷由固定时钟与合成数据确定）：
+计数与 `report.json` 语义一致。决定/计数/理由码/转发载荷与账本 `ts` 均由固定时钟
+`FIXED_NOW`（`2026-12-26T12:00:00Z`）和合成数据确定：`report.generated_at`、
+`report.fixed_now` 以及 4 条 ledger 记录的 `ts` 都是同一个时刻，因此证据可复现：
 
 | 文件 | 内容 |
 | --- | --- |
@@ -53,7 +54,9 @@ PYTHONPATH=src .venv/bin/python -m acps_refactored.cli verify evidence/demo-out/
 
 期望的 report 摘要：`counts={"cases":4,"allowed":2,"denied":2,"masked":2}`，
 `reason_codes={"CONSENT_MISSING":1,"CONSENT_REVOKED":1}`，
-`ledger.verify=[true,4,null]`，`sm3_available=true`。
+`ledger.verify=[true,4,null]`，`sm3_available=true`。账本每条 `interaction.decision`
+事件的 `ts` 取自网关注入的时钟（UTC `YYYY-MM-DDTHH:MM:SSZ`），demo 中 4 条均为
+`2026-12-26T12:00:00Z`。
 
 ### 一致性用例（独立 oracle）
 

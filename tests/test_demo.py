@@ -230,6 +230,16 @@ def test_ledger_verifies_and_has_one_event_per_trace(demo_out):
     assert all(r["message_id"] == "m-demo-1" for r in a2a_records)
 
 
+def test_ledger_timestamps_are_fixed_by_the_injected_clock(demo_out):
+    out, report, _ = demo_out
+    records = list(AuditLedger(out / "audit-ledger.jsonl").records())
+
+    assert len(records) == 4
+    assert [record["ts"] for record in records] == ["2026-12-26T12:00:00Z"] * 4
+    assert all(record["ts"] == report["fixed_now"] for record in records)
+    assert report["fixed_now"] == report["generated_at"] == "2026-12-26T12:00:00Z"
+
+
 def test_raw_synthetic_phone_never_appears_in_ledger_report_trace_or_summary(demo_out):
     out, report, _ = demo_out
     checked = [
